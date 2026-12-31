@@ -1,7 +1,7 @@
 """Dependency-free checks for the static website before publication."""
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urlsplit, unquote
+from urllib.parse import urlsplit, unquote, urljoin, urldefrag
 import json
 import re
 import sys
@@ -15,6 +15,7 @@ class Page(HTMLParser):
     def __init__(self, source):
         super().__init__(convert_charrefs=True)
         self.ids, self.refs, self.ld, self.canonicals = [], [], [], []
+        self.links = []
         self.h1 = 0
         self.in_ld = False
         self.buffer = ''
@@ -25,6 +26,8 @@ class Page(HTMLParser):
         if 'id' in a:
             self.ids.append(a['id'])
         if tag == 'h1': self.h1 += 1
+        if tag == 'a' and a.get('href'):
+            self.links.append(a['href'])
         if tag == 'link' and a.get('rel') == 'canonical':
             self.canonicals.append(a.get('href'))
         if tag == 'script' and a.get('type') == 'application/ld+json':
@@ -82,6 +85,18 @@ urls = [e.text for e in xml.findall('.//{*}loc')]
 text_urls = (ROOT / 'sitemap.txt').read_text().splitlines()
 if set(urls) != set(text_urls) or len(urls) != len(set(urls)):
     errors.append('Sitemap XML/text mismatch or duplicate URLs')
+for file, page in pages.items():
+    if file.name == '404.html' or len(page.canonicals) != 1: continue
+    expected = ORIGIN + '/' + file.relative_to(ROOT).as_posix()
+    if file.name == 'index.html': expected = expected[:-len('index.html')]
+    if page.canonicals != [expected] or expected not in urls:
+        errors.append(f'{file.relative_to(ROOT)}: expected a self-canonical sitemap URL: {expected}')
+    for href in page.links:
+        target = local_file(href, file)
+        if not target or target[0] not in pages: continue
+        linked, _ = urldefrag(urljoin(expected, href))
+        if pages[target[0]].canonicals != [linked]:
+            errors.append(f'{file.relative_to(ROOT)}: noncanonical link {href} -> {linked}')
 for url in urls:
     dest, _ = local_file(url, ROOT / 'index.html')
     if not dest.exists(): errors.append('Sitemap missing page: ' + url)
